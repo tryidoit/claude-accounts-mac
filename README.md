@@ -66,6 +66,19 @@ claude-accounts.sh raycast | menubar  regenerate Raycast commands | rebuild the 
 
 Open and Quit for each account, plus Instance Action (pick an instance and an action), Rename Instance, New Instance, Share File Between Instances, Open All and Quit All. They regenerate whenever you rename, add or remove an instance.
 
+## Usage limits
+
+Claude does not expose usage numbers to other apps, so this tracks limits you mark yourself. When you hit a limit, mark it (instance submenu, or the CLI) and say when it resets (`5h`, `2h30m`, `90m`, `3d`, `3:40pm`). The menu bar shows how many accounts are limited (or the soonest reset when all of them are), each row shows its countdown, and you get a notification when it resets. Hits and resets are logged to `~/ClaudeAccounts/limits.log` (menu: Usage limit history).
+
+```
+claude-accounts.sh limit <n|name> <5h|week|clear> [reset]
+claude-accounts.sh limits [history [N]]
+```
+
+Raycast: Mark Usage Limit Hit, Show Usage Limits.
+
+The 5-hour and weekly percentages are not read. They only exist on Anthropic's servers and are shown in Claude's own Settings, Usage page on plans that have it; the free plan has no such meter. Reading them from another app would mean calling private endpoints with your login cookies, which this project does not do.
+
 ## Limitations
 
 - Claude Desktop's own menu bar icon does not expose a menu to other apps, so it cannot be copied into this menu. The tray action clicks it for you (needs Accessibility permission). The original icons cannot be hidden by this tool; Command-drag them off the menu bar.

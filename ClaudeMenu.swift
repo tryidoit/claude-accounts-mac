@@ -17,15 +17,15 @@ func run(_ args: [String]) -> String {
     return String(data: data, encoding: .utf8) ?? ""
 }
 
-struct Acct { let idx: Int; let name: String; let pid: Int; let mem: Int; let up: String }
+struct Acct { let idx: Int; let name: String; let pid: Int; let mem: Int; let up: String; let l5: Int; let lw: Int }
 
 func status(light: Bool = false) -> ([Acct], Int) {
     var accts = [Acct]()
     var def = 0
     for line in run(light ? ["status", "light"] : ["status"]).split(separator: "\n") {
         let f = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
-        if f.count == 5, let i = Int(f[0]) {
-            accts.append(Acct(idx: i, name: f[1], pid: Int(f[2]) ?? 0, mem: Int(f[3]) ?? 0, up: f[4]))
+        if f.count == 7, let i = Int(f[0]) {
+            accts.append(Acct(idx: i, name: f[1], pid: Int(f[2]) ?? 0, mem: Int(f[3]) ?? 0, up: f[4], l5: Int(f[5]) ?? 0, lw: Int(f[6]) ?? 0))
         } else if f.count == 2, f[0] == "default" { def = Int(f[1]) ?? 0 }
     }
     return (accts, def)
@@ -64,6 +64,19 @@ func memText(_ mb: Int) -> String {
     return mb >= 1024 ? String(format: "%.1f GB", Double(mb) / 1024) : "\(mb) MB"
 }
 
+func humanTime(_ s: Int) -> String {
+    if s >= 86400 { return "\(s / 86400)d\((s % 86400) / 3600)h" }
+    if s >= 3600 { return String(format: "%dh%02dm", s / 3600, (s % 3600) / 60) }
+    return "\(max(1, (s + 59) / 60))m"
+}
+
+func limitText(_ a: Acct) -> String {
+    var parts = [String]()
+    if a.l5 > 0 { parts.append("5h ⏳\(humanTime(a.l5))") }
+    if a.lw > 0 { parts.append("wk ⏳\(humanTime(a.lw))") }
+    return parts.joined(separator: " · ")
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var item: NSStatusItem!
     let menu = NSMenu()
@@ -84,9 +97,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.global().async {
             let (a, d) = status(light: true)
             let n = a.filter { $0.pid > 0 }.count + (d > 0 ? 1 : 0)
+            let limited = a.filter { $0.l5 > 0 || $0.lw > 0 }
+            var t = n > 0 ? " \(n)" : ""
+            if !limited.isEmpty {
+                let until = limited.map { max($0.l5, $0.lw) }.min() ?? 0
+                t += limited.count == a.count ? " ⏳\(humanTime(until))" : " ⏳\(limited.count)/\(a.count)"
+            }
+            let tip = limited.isEmpty ? "No usage limits marked" : limited.map { "\($0.name): \(limitText($0))" }.joined(separator: "\n")
             DispatchQueue.main.async {
                 guard let b = self.item.button else { return }
-                b.title = n > 0 ? " \(n)" : (b.image == nil ? "C" : "")
+                b.title = (t.isEmpty && b.image == nil) ? "C" : t
+                b.toolTip = tip
             }
         }
     }
@@ -132,10 +153,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sub.addItem(mi("Quit", #selector(quit(_:)), a.idx))
             }
             sub.addItem(NSMenuItem.separator())
+            sub.addItem(mi("5-hour limit hit…", #selector(hit5(_:)), a.idx, a.name))
+            sub.addItem(mi("Weekly limit hit…", #selector(hitWeek(_:)), a.idx, a.name))
+            if a.l5 > 0 || a.lw > 0 { sub.addItem(mi("Clear limits", #selector(clearLimits(_:)), a.idx, a.name)) }
+            sub.addItem(NSMenuItem.separator())
             sub.addItem(mi("Rename…", #selector(rename(_:)), a.idx, a.name))
             sub.addItem(mi("Reset login…", #selector(resetLogin(_:)), a.idx, a.name))
             sub.addItem(mi("Remove…", #selector(remove(_:)), a.idx, a.name))
-            let row = NSMenuItem(title: a.name, action: nil, keyEquivalent: "")
+            let lt = limitText(a)
+            let row = NSMenuItem(title: lt.isEmpty ? a.name : "\(a.name)  —  \(lt)", action: nil, keyEquivalent: "")
             row.submenu = sub
             row.state = running ? .on : .off
             m.addItem(row)
@@ -156,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.addItem(qa)
         m.addItem(mi("New instance…", #selector(newInstance)))
         m.addItem(NSMenuItem.separator())
+        m.addItem(mi("Usage limit history…", #selector(showHistory)))
         m.addItem(mi("Edit shared config", #selector(editConfig)))
         m.addItem(mi("Share another file…", #selector(shareFile)))
         m.addItem(mi("Open ClaudeAccounts folder", #selector(openFolder)))
@@ -195,6 +222,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func remove(_ s: NSMenuItem) {
         let n = s.representedObject as? String ?? ""
         if confirm("Remove “\(n)”?", "Quits it and moves its profile to the Trash.", "Remove") { act(["remove", String(s.tag)]) }
+    }
+
+    func hit(_ s: NSMenuItem, _ kind: String, _ label: String, _ def: String) {
+        let n = s.representedObject as? String ?? ""
+        if let r = ask("\(label) hit: \(n)", "When does it reset? Examples: 5h, 2h30m, 90m, 3d, 3:40pm", def, "Save") { act(["limit", String(s.tag), kind, r]) }
+    }
+
+    @objc func hit5(_ s: NSMenuItem) { hit(s, "5h", "5-hour limit", "5h") }
+    @objc func hitWeek(_ s: NSMenuItem) { hit(s, "week", "Weekly limit", "7d") }
+    @objc func clearLimits(_ s: NSMenuItem) { act(["limit", String(s.tag), "clear"]) }
+
+    @objc func showHistory() {
+        NSApp.activate(ignoringOtherApps: true)
+        let al = NSAlert()
+        al.messageText = "Usage limit history"
+        al.informativeText = run(["limits", "history", "15"]) + "\n" + run(["limits"])
+        al.addButton(withTitle: "OK")
+        al.runModal()
     }
 
     @objc func shareFile() {
