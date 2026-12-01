@@ -1,7 +1,7 @@
 #!/bin/bash
-# claude-accounts v5: run several Claude Desktop accounts side by side (macOS).
+# claude-accounts v6: run several Claude Desktop accounts side by side (macOS).
 # Each account = own Electron user-data dir (own login). Shared files are symlinked from shared/.
-# Usage: claude-accounts.sh {install|setup|list|status|launch|openall|switch|quit|tray|hide|do|new|rename|remove|reset|share|limit|limits|login|sync|raycast|menubar|pick}
+# Usage: claude-accounts.sh {install|setup|list|status|launch|openall|switch|quit|tray|hide|do|new|rename|remove|reset|share|limit|limits|usage|login|sync|raycast|menubar|pick}
 set -euo pipefail
 
 ROOT="${CLAUDE_ACCTS_ROOT:-$HOME/ClaudeAccounts}"
@@ -139,6 +139,7 @@ cmd_rename() { # rename <n|name> <new name>; keeps the login, relaunches if it w
   if [ -n "$(mainpid "$old")" ]; then was=1; quit_pid "$(mainpid "$old")"; fi
   if [ -d "$od" ]; then mv "$od" "$nd"; else mkdir -p "$nd"; fi
   awk -v o="$old" -v n="$new" '$0==o{print n;next}{print}' "$NAMES" > "$NAMES.tmp" && mv "$NAMES.tmp" "$NAMES"
+  for uf in usage.tsv usage-cal.tsv; do if [ -f "$ROOT/$uf" ]; then awk -F'\t' -v o="$old" -v n="$new" 'BEGIN{OFS="\t"} $2==o{$2=n} {print}' "$ROOT/$uf" > "$ROOT/$uf.tmp" && mv "$ROOT/$uf.tmp" "$ROOT/$uf"; fi; done
   if [ -f "$LIMITS" ]; then awk -F'\t' -v o="$(slug "$old")" -v n="$(slug "$new")" 'BEGIN{OFS="\t"} $1==o{$1=n} {print}' "$LIMITS" > "$LIMITS.tmp" && mv "$LIMITS.tmp" "$LIMITS"; fi
   reconcile "$nd"; cmd_raycast >/dev/null
   if [ "$was" = 1 ]; then cmd_launch "$new" >/dev/null; fi
@@ -150,6 +151,7 @@ cmd_remove() { # quit, move the profile to the Trash, drop the slot
   if [ -d "$d" ]; then mv "$d" "$HOME/.Trash/$(basename "$d")-$(date +%s)"; fi
   grep -vxF "$n" "$NAMES" > "$NAMES.tmp" || true; mv "$NAMES.tmp" "$NAMES"
   lim_set "$n" 5h ""; lim_set "$n" week ""
+  for uf in usage.tsv usage-cal.tsv; do if [ -f "$ROOT/$uf" ]; then awk -F'\t' -v n="$n" '$2!=n' "$ROOT/$uf" > "$ROOT/$uf.tmp" || true; mv "$ROOT/$uf.tmp" "$ROOT/$uf"; fi; done
   cmd_raycast >/dev/null; echo "Removed: $n (profile in Trash)"
 }
 cmd_reset() { # wipe one account's login (keeps shared-file links)
@@ -178,7 +180,8 @@ human() { # seconds -> 1d4h | 2h05m | 12m
 }
 parse_reset() { # 5h | 2h30m | 90m | 3d | 15:40 | 3:40pm | 3pm -> epoch of the reset time
   local t up n s=0 e; t="$(echo "$1" | tr -d ' ' | tr 'A-Z' 'a-z')"; n="$(now)"
-  if [[ "$t" =~ ^([0-9]+)d$ ]]; then s=$((BASH_REMATCH[1]*86400))
+  if [[ "$t" =~ ^@([0-9]+)$ ]]; then echo "${BASH_REMATCH[1]}"; return 0
+  elif [[ "$t" =~ ^([0-9]+)d$ ]]; then s=$((BASH_REMATCH[1]*86400))
   elif [[ "$t" =~ ^([0-9]+)h([0-9]+)m?$ ]]; then s=$((BASH_REMATCH[1]*3600+BASH_REMATCH[2]*60))
   elif [[ "$t" =~ ^([0-9]+)h$ ]]; then s=$((BASH_REMATCH[1]*3600))
   elif [[ "$t" =~ ^([0-9]+)m$ ]]; then s=$((BASH_REMATCH[1]*60))
@@ -242,6 +245,10 @@ cmd_limits() { # limits [history [N]]
   if [ "$any" = 0 ]; then echo "No active limits"; fi
 }
 
+cmd_usage() { # estimated 5-hour usage per account, written by the menu bar app
+  if [ -f "$ROOT/usage-summary.txt" ]; then cat "$ROOT/usage-summary.txt"; else echo "No usage data yet: open the menu bar app and allow Accessibility"; fi
+}
+
 cmd_login() { # launch the menu bar app at login: on|off|status
   local pl="$HOME/Library/LaunchAgents/local.claude-accounts.plist" bin="$HOME/Applications/Claude Accounts.app/Contents/MacOS/ClaudeAccounts"
   case "${1:-status}" in
@@ -282,6 +289,7 @@ cmd_raycast() { # regenerate Raycast script commands (claudeacct-*.sh) in the Ra
   mk claudeacct-share.sh "Claude: Share File Between Instances" 'share add "$1"' '# @raycast.argument1 { "type": "text", "placeholder": "File name in the Claude data folder" }'
   dk='# @raycast.argument2 { "type": "dropdown", "placeholder": "Limit", "data": [{"title":"5-hour limit hit","value":"5h"},{"title":"Weekly limit hit","value":"week"},{"title":"Clear limits","value":"clear"}] }'
   mk claudeacct-limit.sh "Claude: Mark Usage Limit Hit" 'limit "$1" "$2" "$3"' "$dd" "$dk" '# @raycast.argument3 { "type": "text", "placeholder": "Resets in (5h, 2h30m, 3:40pm)", "optional": true }'
+  MKMODE=fullOutput mk claudeacct-usage.sh "Claude: Show Usage Estimates" 'usage'
   MKMODE=fullOutput mk claudeacct-limits.sh "Claude: Show Usage Limits" 'limits'
   mk claudeacct-open-all.sh "Claude: Open All Instances" "openall"
   mk claudeacct-quit-all.sh "Claude: Quit All Instances" "quit all"
@@ -291,9 +299,11 @@ cmd_raycast() { # regenerate Raycast script commands (claudeacct-*.sh) in the Ra
 cmd_menubar() { # compile the menu bar app from ClaudeMenu.swift
   local app="$HOME/Applications/Claude Accounts.app"
   [ -f "$ROOT/ClaudeMenu.swift" ] || { echo "Missing $ROOT/ClaudeMenu.swift" >&2; exit 1; }
+  [ -f "$ROOT/UsageMonitor.swift" ] || { echo "Missing $ROOT/UsageMonitor.swift" >&2; exit 1; }
+  local tmp; tmp="$(mktemp -d)"; cp "$ROOT/ClaudeMenu.swift" "$tmp/main.swift"; cp "$ROOT/UsageMonitor.swift" "$tmp/"
+  swiftc -O -o "$tmp/ClaudeAccounts" "$tmp/main.swift" "$tmp/UsageMonitor.swift" || { echo "Build failed; keeping the old app" >&2; rm -rf "$tmp"; exit 1; }
   pkill -f "Claude Accounts.app/Contents/MacOS" 2>/dev/null || true
-  rm -rf "$app"; mkdir -p "$app/Contents/MacOS"
-  swiftc -O -o "$app/Contents/MacOS/ClaudeAccounts" "$ROOT/ClaudeMenu.swift"
+  rm -rf "$app"; mkdir -p "$app/Contents/MacOS"; mv "$tmp/ClaudeAccounts" "$app/Contents/MacOS/ClaudeAccounts"; rm -rf "$tmp"
   cat > "$app/Contents/Info.plist" <<'PL'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -302,7 +312,7 @@ cmd_menubar() { # compile the menu bar app from ClaudeMenu.swift
 <key>CFBundleIdentifier</key><string>local.claude-accounts</string>
 <key>CFBundleName</key><string>Claude Accounts</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>5.0</string>
+<key>CFBundleShortVersionString</key><string>6.0</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
 PL
@@ -337,10 +347,11 @@ case "${1:-pick}" in
   share) cmd_share "${2:-list}" "${3:-}" ;;
   limit) cmd_limit "${2:-}" "${3:-}" "${4:-}" ;;
   limits) cmd_limits "${2:-}" "${3:-20}" ;;
+  usage) cmd_usage ;;
   login) cmd_login "${2:-status}" ;;
   sync) reconcile_all; echo "Synced." ;;
   raycast) cmd_raycast ;;
   menubar) cmd_menubar ;;
   pick) [ -f "$NAMES" ] || cmd_setup >/dev/null; cmd_pick ;;
-  *) echo "Usage: $0 {install|setup|list|status|launch|openall|switch|quit|tray|hide|do|new|rename|remove|reset|share|limit|limits|login|sync|raycast|menubar|pick}"; exit 1 ;;
+  *) echo "Usage: $0 {install|setup|list|status|launch|openall|switch|quit|tray|hide|do|new|rename|remove|reset|share|limit|limits|usage|login|sync|raycast|menubar|pick}"; exit 1 ;;
 esac

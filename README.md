@@ -79,6 +79,16 @@ Raycast: Mark Usage Limit Hit, Show Usage Limits.
 
 The 5-hour and weekly percentages are not read. They only exist on Anthropic's servers and are shown in Claude's own Settings, Usage page on plans that have it; the free plan has no such meter. Reading them from another app would mean calling private endpoints with your login cookies, which this project does not do.
 
+## Usage monitor (estimates)
+
+While the menu bar app is open it reads the on-screen text of each running Claude window through the macOS Accessibility API (allow it in System Settings, Privacy and Security, Accessibility). It does not read cookies or call any Claude endpoints, and it stores no message text, only counts and lengths.
+
+- Limit pop-ups (for example "5-hour limit reached" or a weekly limit message) are detected and the limit timer is set for you, using the reset time in the pop-up when there is one.
+- New messages and replies are counted by length (about 3.6 characters per token), including the earlier conversation that is re-sent with each message, plus the "Thought for N seconds" time. Each account gets an estimate for its current 5-hour window, shown in the menu bar and in each row.
+- There is no official token budget for the free plan, so the estimate is compared with a budget learned from your own limit hits (median of the last five). Until the first hit it falls back to the unofficial figure of about 15 to 40 messages per window and the percentage is shown with a question mark.
+
+These are rough estimates: tool use, attachments, model differences and prompt caching are not modelled. The pop-up wording can change, so candidate texts are logged to `~/ClaudeAccounts/usage-debug.log` to adjust the patterns. Optional `~/ClaudeAccounts/usage.conf` keys: `charsPerToken`, `overheadTokens`, `thinkTokensPerSec`, `seedMessages`. `claude-accounts.sh usage` prints the current estimates.
+
 ## Limitations
 
 - Claude Desktop's own menu bar icon does not expose a menu to other apps, so it cannot be copied into this menu. The tray action clicks it for you (needs Accessibility permission). The original icons cannot be hidden by this tool; Command-drag them off the menu bar.

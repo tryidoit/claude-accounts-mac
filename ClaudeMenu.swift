@@ -77,6 +77,8 @@ func limitText(_ a: Acct) -> String {
     return parts.joined(separator: " · ")
 }
 
+let monitor = UsageMonitor()
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var item: NSStatusItem!
     let menu = NSMenu()
@@ -89,6 +91,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         menu.delegate = self
         item.menu = menu
+        monitor.onUpdate = { [weak self] in self?.refreshCount() }
+        monitor.start()
         refreshCount()
         Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.refreshCount() }
     }
@@ -103,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let until = limited.map { max($0.l5, $0.lw) }.min() ?? 0
                 t += limited.count == a.count ? " ⏳\(humanTime(until))" : " ⏳\(limited.count)/\(a.count)"
             }
+            if let p = monitor.pub.top { t += " · \(p)%" }
             let tip = limited.isEmpty ? "No usage limits marked" : limited.map { "\($0.name): \(limitText($0))" }.joined(separator: "\n")
             DispatchQueue.main.async {
                 guard let b = self.item.button else { return }
@@ -144,6 +149,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let sub = NSMenu()
             sub.autoenablesItems = false
             if running { sub.addItem(info("Running · \(memText(a.mem)) · up \(a.up)")) }
+            if let u = monitor.pub.long[a.name] { sub.addItem(info(u)) }
             sub.addItem(mi(running ? "Focus" : "Open", #selector(launch(_:)), a.idx))
             sub.addItem(mi("Switch here (quit others)", #selector(switchOnly(_:)), a.idx))
             if running {
@@ -160,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             sub.addItem(mi("Rename…", #selector(rename(_:)), a.idx, a.name))
             sub.addItem(mi("Reset login…", #selector(resetLogin(_:)), a.idx, a.name))
             sub.addItem(mi("Remove…", #selector(remove(_:)), a.idx, a.name))
-            let lt = limitText(a)
+            let lt = [monitor.pub.short[a.name] ?? "", limitText(a)].filter { !$0.isEmpty }.joined(separator: " · ")
             let row = NSMenuItem(title: lt.isEmpty ? a.name : "\(a.name)  —  \(lt)", action: nil, keyEquivalent: "")
             row.submenu = sub
             row.state = running ? .on : .off
@@ -182,6 +188,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         m.addItem(qa)
         m.addItem(mi("New instance…", #selector(newInstance)))
         m.addItem(NSMenuItem.separator())
+        let um = mi("Usage monitor", #selector(toggleMonitor))
+        um.state = monitor.enabled ? .on : .off
+        m.addItem(um)
+        m.addItem(mi("Usage estimates…", #selector(showUsage)))
         m.addItem(mi("Usage limit history…", #selector(showHistory)))
         m.addItem(mi("Edit shared config", #selector(editConfig)))
         m.addItem(mi("Share another file…", #selector(shareFile)))
@@ -224,6 +234,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if confirm("Remove “\(n)”?", "Quits it and moves its profile to the Trash.", "Remove") { act(["remove", String(s.tag)]) }
     }
 
+    @objc func toggleMonitor() { monitor.enabled.toggle() }
+
+    @objc func showUsage() {
+        NSApp.activate(ignoringOtherApps: true)
+        let al = NSAlert()
+        al.messageText = "Usage estimates"
+        let p = monitor.pub
+        var body = p.trusted ? "" : "Accessibility is not granted, so nothing is being read. Allow Claude Accounts in System Settings > Privacy and Security > Accessibility.\n\n"
+        body += p.long.keys.sorted().map { "\($0): \(p.long[$0] ?? "")" }.joined(separator: "\n\n")
+        body += "\n\nEstimates only: characters / 3.6 per token, the whole conversation counts again with each new message, thinking time x 40 tokens/s. Tools, attachments, model differences and caching are not modelled."
+        al.informativeText = body
+        al.addButton(withTitle: "OK")
+        al.runModal()
+    }
+
     func hit(_ s: NSMenuItem, _ kind: String, _ label: String, _ def: String) {
         let n = s.representedObject as? String ?? ""
         if let r = ask("\(label) hit: \(n)", "When does it reset? Examples: 5h, 2h30m, 90m, 3d, 3:40pm", def, "Save") { act(["limit", String(s.tag), kind, r]) }
@@ -251,6 +276,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func toggleLogin(_ s: NSMenuItem) { act(["login", s.state == .on ? "off" : "on"]) }
 }
 
+if CommandLine.arguments.contains("--selftest") { selfTest(); exit(0) }
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let delegate = AppDelegate()
